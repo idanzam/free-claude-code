@@ -57,7 +57,7 @@ function Invoke-Native {
     if ($code -ne 0 -and -not $AllowFailure) {
         throw "$File $($Arguments -join ' ') failed (exit $code):`n$($output -join "`n")"
     }
-    return ,@($output)
+    return $output
 }
 
 function Protect-Directory([string]$Path) {
@@ -73,7 +73,7 @@ function Initialize-StateRoot {
 
 function Get-SourceVersion {
     # PEP 440 version derived from git: exact tag => 6.19.73, otherwise 6.19.73+fork.N.gSHA
-    $describe = (Invoke-Native git @('-C', $RepoRoot, 'describe', '--tags', '--long', '--match', 'v[0-9]*'))[0].Trim()
+    $describe = @(Invoke-Native git @('-C', $RepoRoot, 'describe', '--tags', '--long', '--match', 'v[0-9]*'))[0].Trim()
     if ($describe -notmatch '^v(?<ver>\d+\.\d+\.\d+)-(?<n>\d+)-g(?<sha>[0-9a-f]+)$') { throw "Unexpected git describe output: $describe" }
     if ($Matches.n -eq '0') { return $Matches.ver }
     return "$($Matches.ver)+fork.$($Matches.n).g$($Matches.sha)"
@@ -152,8 +152,8 @@ function Invoke-InImage([string[]]$DockerRunArgs, [string[]]$CommandArgs) {
 function Invoke-Build {
     Initialize-StateRoot
     $version = Get-SourceVersion
-    $sha = (Invoke-Native git @('-C', $RepoRoot, 'rev-parse', 'HEAD'))[0].Trim()
-    $dirty = Invoke-Native git @('-C', $RepoRoot, 'status', '--porcelain', '--untracked-files=no')
+    $sha = @(Invoke-Native git @('-C', $RepoRoot, 'rev-parse', 'HEAD'))[0].Trim()
+    $dirty = @(Invoke-Native git @('-C', $RepoRoot, 'status', '--porcelain', '--untracked-files=no'))
     if ($dirty.Count -gt 0 -and ($dirty -join '').Trim()) {
         if (-not $Force) { throw "Working tree has uncommitted changes; commit first or pass -Force." }
         $sha = "$sha-dirty"
@@ -185,8 +185,8 @@ function Invoke-Up {
 function Invoke-Status {
     $state = Get-ContainerState
     if (-not $state) { Write-Host 'Container not created.'; return }
-    $restarts = (Invoke-Native docker @('inspect', $ContainerName, '--format', '{{.RestartCount}}'))[0]
-    $image = (Invoke-Native docker @('inspect', $ContainerName, '--format', '{{.Config.Image}}'))[0]
+    $restarts = @(Invoke-Native docker @('inspect', $ContainerName, '--format', '{{.RestartCount}}'))[0]
+    $image = @(Invoke-Native docker @('inspect', $ContainerName, '--format', '{{.Config.Image}}'))[0]
     [pscustomobject]@{
         Container = $ContainerName; Status = $state.Status
         Health = if ($state.Health) { $state.Health.Status } else { 'n/a' }
@@ -206,14 +206,14 @@ function Invoke-Diagnose {
     }
     $lines.Add("# FCC diagnostic report ($(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'))")
     Add-Section 'Host' @("Computer: $env:COMPUTERNAME", "OS: $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)")
-    Add-Section 'Docker' (Invoke-Native docker @('version', '--format', 'Client {{.Client.Version}} / Server {{.Server.Version}} ({{.Server.Os}}/{{.Server.Arch}})') -AllowFailure)
-    Add-Section 'Compose' (Invoke-Native docker @('compose', 'version') -AllowFailure)
+    Add-Section 'Docker' @(Invoke-Native docker @('version', '--format', 'Client {{.Client.Version}} / Server {{.Server.Version}} ({{.Server.Os}}/{{.Server.Arch}})') -AllowFailure)
+    Add-Section 'Compose' @(Invoke-Native docker @('compose', 'version') -AllowFailure)
     Add-Section 'Repository' @(
-        "Branch: $((Invoke-Native git @('-C', $RepoRoot, 'rev-parse', '--abbrev-ref', 'HEAD'))[0])",
-        "HEAD: $((Invoke-Native git @('-C', $RepoRoot, 'rev-parse', 'HEAD'))[0])")
+        "Branch: $(@(Invoke-Native git @('-C', $RepoRoot, 'rev-parse', '--abbrev-ref', 'HEAD'))[0])",
+        "HEAD: $(@(Invoke-Native git @('-C', $RepoRoot, 'rev-parse', 'HEAD'))[0])")
     $state = Get-ContainerState
     if ($state) {
-        $ci = (Invoke-Native docker @('inspect', $ContainerName)) -join '' | ConvertFrom-Json
+        $ci = @(Invoke-Native docker @('inspect', $ContainerName)) -join '' | ConvertFrom-Json
         $ci = @($ci)[0]; $hc = $ci.HostConfig; $labels = $ci.Config.Labels
         Add-Section 'Container' @(
             "Status=$($ci.State.Status) Health=$(if ($ci.State.Health) { $ci.State.Health.Status }) StartedAt=$($ci.State.StartedAt) RestartCount=$($ci.RestartCount) OOMKilled=$($ci.State.OOMKilled) ExitCode=$($ci.State.ExitCode)",
@@ -224,8 +224,8 @@ function Invoke-Diagnose {
         if ($state.Health) {
             Add-Section 'Recent health checks' ($state.Health.Log | Select-Object -Last 5 | ForEach-Object { "$($_.Start) exit=$($_.ExitCode)" })
         }
-        Add-Section 'Resource usage' (Invoke-Native docker @('stats', '--no-stream', '--format', 'CPU={{.CPUPerc}} Mem={{.MemUsage}} ({{.MemPerc}}) PIDs={{.PIDs}} Net={{.NetIO}}', $ContainerName) -AllowFailure)
-        Add-Section 'Volume' (Invoke-Native docker @('volume', 'inspect', $VolumeName, '--format', 'Name={{.Name}} Driver={{.Driver}} Created={{.CreatedAt}}') -AllowFailure)
+        Add-Section 'Resource usage' @(Invoke-Native docker @('stats', '--no-stream', '--format', 'CPU={{.CPUPerc}} Mem={{.MemUsage}} ({{.MemPerc}}) PIDs={{.PIDs}} Net={{.NetIO}}', $ContainerName) -AllowFailure)
+        Add-Section 'Volume' @(Invoke-Native docker @('volume', 'inspect', $VolumeName, '--format', 'Name={{.Name}} Driver={{.Driver}} Created={{.CreatedAt}}') -AllowFailure)
         try {
             $health = Invoke-RestMethod -Uri "$BaseUrl/health" -TimeoutSec 5
             Add-Section 'HTTP /health' ($health | ConvertTo-Json -Compress)
@@ -234,9 +234,9 @@ function Invoke-Diagnose {
                 "status=$($status.status) model=$($status.model) provider=$($status.provider) host=$($status.host) port=$($status.port)",
                 "providers: " + (($status.provider_status | ForEach-Object { "$($_.provider_id)=$($_.status)" }) -join ', '))
         } catch { Add-Section 'HTTP checks' "FAILED: $($_.Exception.Message)" }
-        Add-Section 'fcc-doctor (summary)' (Invoke-Native docker @('exec', $ContainerName, 'fcc-doctor') -AllowFailure |
+        Add-Section 'fcc-doctor (summary)' @(Invoke-Native docker @('exec', $ContainerName, 'fcc-doctor') -AllowFailure |
                 Select-String -Pattern '"version"|"status"|"source"|"python_version"|"configured": true' | Select-Object -First 40 | ForEach-Object { $_.Line.Trim() })
-        Add-Section 'Recent warnings/errors (container log)' (Invoke-Native docker @('logs', '--tail', '400', $ContainerName) -AllowFailure |
+        Add-Section 'Recent warnings/errors (container log)' @(Invoke-Native docker @('logs', '--tail', '400', $ContainerName) -AllowFailure |
                 Select-String -Pattern 'ERROR|WARN|Traceback|CRITICAL' | Select-Object -Last 20 | ForEach-Object { $_.Line })
     } else { Add-Section 'Container' 'not created' }
     # Defense in depth: redact any known secret and anything that looks like a bearer/API key.
@@ -314,7 +314,8 @@ function Invoke-RestoreTest {
     try {
         $null = Invoke-Native docker @('volume', 'create', '--label', 'dev.source.fcc.role=restore-test', $tVolume)
         Write-Step "Restoring $file into disposable volume $tVolume"
-        Invoke-InImage @('-v', "${tVolume}:/state", '-v', "${dir}:/backup:ro") @('/opt/fcc/fcc_state_archive.py', 'restore', "/backup/$file", '/state') | ForEach-Object { Write-Host $_ }
+        # Mount at the image's ~/.fcc so Docker seeds the new volume with fcc (10001) ownership.
+        Invoke-InImage @('-v', "${tVolume}:/home/fcc/.fcc", '-v', "${dir}:/backup:ro") @('/opt/fcc/fcc_state_archive.py', 'restore', "/backup/$file", '/home/fcc/.fcc') | ForEach-Object { Write-Host $_ }
         $result.restored = $true
         Write-Step "Booting disposable container on 127.0.0.1:$tPort"
         $null = Invoke-Native docker @('run', '-d', '--name', $tContainer, '--label', 'dev.source.fcc.role=restore-test',
@@ -326,11 +327,11 @@ function Invoke-RestoreTest {
         $deadline = (Get-Date).AddSeconds(120)
         do {
             Start-Sleep -Milliseconds 500
-            $h = (Invoke-Native docker @('inspect', $tContainer, '--format', '{{.State.Health.Status}}') -AllowFailure)[0]
+            $h = @(Invoke-Native docker @('inspect', $tContainer, '--format', '{{.State.Health.Status}}') -AllowFailure)[0]
         } while ($h -ne 'healthy' -and (Get-Date) -lt $deadline)
         $result.healthy = ($h -eq 'healthy')
         $fpLive = (Invoke-InImage @('-v', "${VolumeName}:/state:ro") @('/opt/fcc/fcc_state_archive.py', 'fingerprint', '/state')) -join ''
-        $fpTest = (Invoke-Native docker @('exec', $tContainer, 'python', '/opt/fcc/fcc_state_archive.py', 'fingerprint', '/home/fcc/.fcc')) -join ''
+        $fpTest = @(Invoke-Native docker @('exec', $tContainer, 'python', '/opt/fcc/fcc_state_archive.py', 'fingerprint', '/home/fcc/.fcc')) -join ''
         $live = ($fpLive | ConvertFrom-Json).env_keys; $test = ($fpTest | ConvertFrom-Json).env_keys
         $result.config_matches_live = (($live | ConvertTo-Json -Compress) -eq ($test | ConvertTo-Json -Compress))
         $result.auth_enforced = ((& curl.exe -s -o NUL -w '%{http_code}' "http://127.0.0.1:$tPort/v1/models") -eq '401')
@@ -358,7 +359,7 @@ function Invoke-Restore {
     $staging = "source-dev-fcc-restore-$stamp"
     try {
         $null = Invoke-Native docker @('volume', 'create', $staging)
-        Invoke-InImage @('-v', "${staging}:/state", '-v', "${dir}:/backup:ro") @('/opt/fcc/fcc_state_archive.py', 'restore', "/backup/$file", '/state') | ForEach-Object { Write-Host $_ }
+        Invoke-InImage @('-v', "${staging}:/home/fcc/.fcc", '-v', "${dir}:/backup:ro") @('/opt/fcc/fcc_state_archive.py', 'restore', "/backup/$file", '/home/fcc/.fcc') | ForEach-Object { Write-Host $_ }
         Write-Step "Replacing contents of $VolumeName (archive verified in staging first)"
         $null = Invoke-Native docker @('run', '--rm', '--network', 'none', '--user', '10001:10001', '--entrypoint', 'sh',
             '-v', "${VolumeName}:/live", '-v', "${staging}:/staging:ro", "${ImageRepo}:current",
@@ -372,8 +373,8 @@ function Invoke-Restore {
 
 function Invoke-Rollback {
     if (-not (Test-ImageExists "${ImageRepo}:previous")) { throw 'No :previous image to roll back to.' }
-    $cur = (Invoke-Native docker @('image', 'inspect', "${ImageRepo}:current", '--format', '{{.Id}}'))[0]
-    $prev = (Invoke-Native docker @('image', 'inspect', "${ImageRepo}:previous", '--format', '{{.Id}}'))[0]
+    $cur = @(Invoke-Native docker @('image', 'inspect', "${ImageRepo}:current", '--format', '{{.Id}}'))[0]
+    $prev = @(Invoke-Native docker @('image', 'inspect', "${ImageRepo}:previous", '--format', '{{.Id}}'))[0]
     Write-Step "Rolling back image :current ($cur) -> :previous ($prev)"
     $null = Invoke-Native docker @('tag', "${ImageRepo}:current", "${ImageRepo}:rolled-back")
     $null = Invoke-Native docker @('tag', "${ImageRepo}:previous", "${ImageRepo}:current")

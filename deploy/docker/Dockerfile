@@ -76,6 +76,20 @@ LABEL org.opencontainers.image.title="free-claude-code" \
       org.opencontainers.image.version="${FCC_VERSION}" \
       org.opencontainers.image.revision="${FCC_GIT_SHA}"
 
+# Apply pending Debian security updates on top of the pinned base (the base digest
+# lags Debian's fixes; see docs/deployment/04-security.md). Set to 0 for a build that
+# depends only on the pinned base. Exact package versions are recorded in the SBOM.
+ARG DEBIAN_SECURITY_UPGRADE=1
+RUN if [ "${DEBIAN_SECURITY_UPGRADE}" = "1" ]; then \
+        apt-get update \
+     && apt-get -y --no-install-recommends upgrade \
+     && rm -rf /var/lib/apt/lists/*; \
+    fi \
+ # pip is not used at runtime (the app runs from /opt/venv); drop it and its
+ # vendored libraries from the attack surface.
+ && python -m pip uninstall -y --root-user-action=ignore pip \
+ && rm -rf /root/.cache
+
 # Dedicated unprivileged account. UID/GID are fixed so volume ownership is stable.
 RUN groupadd --system --gid 10001 fcc \
  && useradd --system --uid 10001 --gid fcc --home-dir /home/fcc --create-home \
