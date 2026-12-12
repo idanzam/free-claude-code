@@ -27,8 +27,8 @@ Handover for the owner, 2026-12-12. Details and evidence are in documents 01–0
 | FCC-04 | Reproducible Docker deployment | PASS | digest-pinned bases, `uv.lock`, built three times from commits via `fcc.ps1 build` |
 | FCC-05 | Application starts | PASS | `Application startup complete`, healthy |
 | FCC-06 | Docker health checks | PASS | health via relay, every 30 s, all exit 0 |
-| FCC-07 | Admin UI accessible | PASS | F03–F06; settings applied via Admin API persisted. Model selection with a live provider: BLOCKED (no key) |
-| FCC-08 | API endpoints verified | PASS (availability, auth, errors) / **BLOCKED (inference, streaming)** | F09–F15; no provider key yet |
+| FCC-07 | Admin UI accessible | PASS | F03–F06; settings and the NVIDIA NIM key applied via Admin API, provider `configured` |
+| FCC-08 | API endpoints verified | PASS | F09–F15; live inference and streaming on all three APIs, cancellation, bad key, network outage (I01–I09) |
 | FCC-09 | Authentication validated | PASS | F07, F08, F10–F13 |
 | FCC-10 | Persistent configuration | PASS | fingerprints equal across restart, recreate, engine restart, image upgrade |
 | FCC-11 | Container recreation | PASS | Test B |
@@ -39,7 +39,7 @@ Handover for the owner, 2026-12-12. Details and evidence are in documents 01–0
 | FCC-16 | Update and rollback procedures | PASS | 06-updates; rollback and roll-forward executed |
 | FCC-17 | Desktop compatibility analyzed | PASS | 08-desktop-integration |
 | FCC-18 | No unrelated workloads modified | PASS | none existed; scripts touch only `source-dev-fcc*` |
-| FCC-19 | Automated quality checks | PASS | ruff, pyrefly, 11,752 tests pass; Playwright not run |
+| FCC-19 | Automated quality checks | PASS | on `7d81ea0e`: suppressions, ruff format/check, pyrefly, 11,752 passed / 59 skipped (2 min 36 s); Playwright not run. Quality container now capped at 3 CPUs / 6 GB |
 | FCC-20 | Final report delivered | PASS | this document |
 
 ## Changes introduced (fork, branch `feature/docker-deployment`)
@@ -61,11 +61,9 @@ by FCC's design.
 
 ## Outstanding items
 
-1. Provide an NVIDIA NIM key in the Admin UI, then run the BLOCKED inference/streaming tests
-   (09).
-2. Verify Test D after the next normal Windows restart (two commands in 09).
-3. Decide on the upstream-locked Python CVEs (certifi CRITICAL, starlette, urllib3, …): report
+1. Verify Test D after the next normal Windows restart (two commands in 09).
+2. Decide on the upstream-locked Python CVEs (certifi CRITICAL, starlette, urllib3, …): report
    upstream or carry a reviewed lockfile patch in the fork.
-4. Review and merge the deployment branch into `main` (owner approval required). Until then the
+3. Review and merge the deployment branch into `main` (owner approval required). Until then the
    scheduled task runs the script from the deployment branch's working tree; keep that branch
    checked out in this directory.

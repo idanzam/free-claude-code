@@ -394,7 +394,8 @@ function Invoke-Quality {
         '--build-arg', "FCC_VERSION=$version", '-t', 'source-dev-fcc/fcc-quality:current', $RepoRoot)
     $file = Join-Path $ReportDir ("quality-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
     Write-Step "Running checks (log: $file)"
-    $out = Invoke-Native docker @('run', '--rm', '--network', 'none', '-v', "${RepoRoot}:/repo:ro", '--entrypoint', 'sh',
+    # Bounded so a full parallel pytest run cannot saturate the workstation.
+    $out = Invoke-Native docker @('run', '--rm', '--name', 'source-dev-fcc-quality', '--cpus', '3', '--memory', '6g', '--network', 'none', '-v', "${RepoRoot}:/repo:ro", '--entrypoint', 'sh',
         'source-dev-fcc/fcc-quality:current', '/repo/deploy/docker/run-quality-checks.sh') -AllowFailure
     $code = $LASTEXITCODE
     Set-Content -Path $file -Value $out -Encoding UTF8
