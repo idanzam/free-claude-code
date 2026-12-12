@@ -49,6 +49,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ---------------------------------------------------------------------------
 FROM builder AS quality
 
+# git: the upstream test suite inspects tags, history and workflow files.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,target=/root/.cache/uv \
     SETUPTOOLS_SCM_PRETEND_VERSION="${FCC_VERSION}" \
     uv sync --locked --all-groups --no-editable

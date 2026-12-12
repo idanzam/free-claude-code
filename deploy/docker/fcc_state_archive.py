@@ -90,6 +90,28 @@ def backup(state_dir: Path, archive: Path) -> None:
     print(json.dumps({"archive": archive.name, "files": len(files)}))
 
 
+def _parse_manifest(raw: bytes) -> dict[str, str]:
+    """Validate the manifest shape and return its relative-path -> sha256 map."""
+
+    manifest: object = json.loads(raw)
+    if not isinstance(manifest, dict):
+        sys.exit("manifest is not a JSON object")
+    fmt: object = manifest.get("format")
+    if fmt != _FORMAT:
+        sys.exit(f"unsupported backup format {fmt!r}")
+    files: object = manifest.get("files")
+    if not isinstance(files, dict):
+        sys.exit("manifest has no file list")
+    hashes: dict[str, str] = {}
+    for rel, digest in files.items():
+        if not isinstance(rel, str) or not isinstance(digest, str):
+            sys.exit("manifest file entries must be strings")
+        if rel.startswith("/") or ".." in Path(rel).parts:
+            sys.exit(f"unsafe path in manifest: {rel}")
+        hashes[rel] = digest
+    return hashes
+
+
 def restore(archive: Path, state_dir: Path) -> None:
     if any(state_dir.iterdir()):
         sys.exit(f"refusing to restore: {state_dir} is not empty")
@@ -97,9 +119,7 @@ def restore(archive: Path, state_dir: Path) -> None:
         member = tar.extractfile(_MANIFEST)
         if member is None:
             sys.exit("archive has no manifest")
-        manifest = json.loads(member.read())
-        if manifest.get("format") != _FORMAT:
-            sys.exit(f"unsupported backup format {manifest.get('format')!r}")
+        file_hashes = _parse_manifest(member.read())
         members = [m for m in tar.getmembers() if m.name.startswith("state/")]
         for m in members:
             if not (m.isfile() or m.isdir()):
@@ -107,16 +127,16 @@ def restore(archive: Path, state_dir: Path) -> None:
         with tempfile.TemporaryDirectory() as extract_root:
             tar.extractall(extract_root, members=members, filter="data")
             extracted = Path(extract_root) / "state"
-            for rel, expected in manifest["files"].items():
+            for rel, expected in file_hashes.items():
                 if _sha256(extracted / rel) != expected:
                     sys.exit(f"checksum mismatch: {rel}")
-            for rel in manifest["files"]:
+            for rel in file_hashes:
                 src = extracted / rel
                 dst = state_dir / rel
                 dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 dst.write_bytes(src.read_bytes())
                 dst.chmod(src.stat().st_mode & 0o777)
-    print(json.dumps({"restored_files": len(manifest["files"])}))
+    print(json.dumps({"restored_files": len(file_hashes)}))
 
 
 def fingerprint(state_dir: Path) -> None:

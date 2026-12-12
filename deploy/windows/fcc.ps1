@@ -17,7 +17,7 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('build', 'up', 'stop', 'down', 'restart', 'recreate', 'status', 'logs', 'diagnose',
         'enable-auth', 'copy-token', 'rotate-token', 'backup', 'restore-test', 'restore',
-        'rollback', 'version', 'help')]
+        'rollback', 'quality', 'version', 'help')]
     [string]$Command = 'help',
     [string]$Archive,
     [int]$Tail = 200,
@@ -79,12 +79,22 @@ function Get-SourceVersion {
     return "$($Matches.ver)+fork.$($Matches.n).g$($Matches.sha)"
 }
 
+function Get-ImageLabel([string]$Ref, [string]$Name) {
+    # Read labels as JSON: Windows PowerShell 5.1 strips quotes inside native arguments,
+    # so Go templates such as {{index .Config.Labels "x"}} cannot be passed reliably.
+    $raw = Invoke-Native docker @('image', 'inspect', $Ref, '--format', '{{json .Config.Labels}}') -AllowFailure
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $labels = ($raw -join '') | ConvertFrom-Json
+    if ($labels -and ($labels.PSObject.Properties.Name -contains $Name)) { return $labels.$Name }
+    return $null
+}
+
 function Set-ComposeEnvironment {
     # compose.yaml interpolates these; for non-build commands use the running image's labels.
     $env:COMPOSE_PROJECT_NAME = $Project
     if (-not $env:FCC_VERSION) {
-        $label = Invoke-Native docker @('image', 'inspect', "${ImageRepo}:current", '--format', '{{index .Config.Labels "org.opencontainers.image.version"}}') -AllowFailure
-        $env:FCC_VERSION = if ($LASTEXITCODE -eq 0) { $label[0].Trim() } else { 'unbuilt' }
+        $env:FCC_VERSION = Get-ImageLabel "${ImageRepo}:current" 'org.opencontainers.image.version'
+        if (-not $env:FCC_VERSION) { $env:FCC_VERSION = 'unbuilt' }
     }
     if (-not $env:FCC_IMAGE) { $env:FCC_IMAGE = "${ImageRepo}:current" }
 }
@@ -159,6 +169,8 @@ function Invoke-Build {
     $env:FCC_IMAGE = $tag
     Invoke-Compose @('build', '--pull') | Select-Object -Last 5 | ForEach-Object { Write-Host $_ }
     $null = Invoke-Native docker @('tag', $tag, "${ImageRepo}:current")
+    # Later commands in this session must run the :current tag, not the versioned build tag.
+    Remove-Item Env:FCC_IMAGE, Env:FCC_VERSION, Env:FCC_GIT_SHA -ErrorAction SilentlyContinue
     Write-Host "Built $tag (also tagged :current)."
 }
 
@@ -201,8 +213,14 @@ function Invoke-Diagnose {
         "HEAD: $((Invoke-Native git @('-C', $RepoRoot, 'rev-parse', 'HEAD'))[0])")
     $state = Get-ContainerState
     if ($state) {
-        Add-Section 'Container' (Invoke-Native docker @('inspect', $ContainerName, '--format',
-                'Status={{.State.Status}} Health={{if .State.Health}}{{.State.Health.Status}}{{end}} StartedAt={{.State.StartedAt}} RestartCount={{.RestartCount}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}{{"\n"}}Image={{.Config.Image}} ImageId={{.Image}}{{"\n"}}Version={{index .Config.Labels "org.opencontainers.image.version"}} Revision={{index .Config.Labels "org.opencontainers.image.revision"}}{{"\n"}}RestartPolicy={{.HostConfig.RestartPolicy.Name}} ReadOnly={{.HostConfig.ReadonlyRootfs}} Privileged={{.HostConfig.Privileged}} CapDrop={{.HostConfig.CapDrop}} User={{.Config.User}} Memory={{.HostConfig.Memory}} NanoCpus={{.HostConfig.NanoCpus}} PidsLimit={{.HostConfig.PidsLimit}}{{"\n"}}Ports={{json .NetworkSettings.Ports}}'))
+        $ci = (Invoke-Native docker @('inspect', $ContainerName)) -join '' | ConvertFrom-Json
+        $ci = @($ci)[0]; $hc = $ci.HostConfig; $labels = $ci.Config.Labels
+        Add-Section 'Container' @(
+            "Status=$($ci.State.Status) Health=$(if ($ci.State.Health) { $ci.State.Health.Status }) StartedAt=$($ci.State.StartedAt) RestartCount=$($ci.RestartCount) OOMKilled=$($ci.State.OOMKilled) ExitCode=$($ci.State.ExitCode)",
+            "Image=$($ci.Config.Image) ImageId=$($ci.Image)",
+            "Version=$($labels.'org.opencontainers.image.version') Revision=$($labels.'org.opencontainers.image.revision')",
+            "RestartPolicy=$($hc.RestartPolicy.Name) ReadOnly=$($hc.ReadonlyRootfs) Privileged=$($hc.Privileged) CapDrop=$($hc.CapDrop -join ',') User=$($ci.Config.User) Memory=$($hc.Memory) NanoCpus=$($hc.NanoCpus) PidsLimit=$($hc.PidsLimit)",
+            "Ports=$($hc.PortBindings | ConvertTo-Json -Compress)")
         if ($state.Health) {
             Add-Section 'Recent health checks' ($state.Health.Log | Select-Object -Last 5 | ForEach-Object { "$($_.Start) exit=$($_.ExitCode)" })
         }
@@ -365,6 +383,24 @@ function Invoke-Rollback {
     Write-Host 'Rollback complete. If the state format changed, also run: fcc.ps1 restore -Archive <pre-update backup> -Force'
 }
 
+function Invoke-Quality {
+    # Upstream CI gates (suppression ban, ruff format/check, pyrefly, pytest) on a clean
+    # Linux clone of the committed HEAD, with the locked dev dependency group, offline.
+    Initialize-StateRoot
+    $version = Get-SourceVersion
+    Write-Step "Building quality image for $version"
+    $null = Invoke-Native docker @('build', '-f', (Join-Path $RepoRoot 'deploy\docker\Dockerfile'), '--target', 'quality',
+        '--build-arg', "FCC_VERSION=$version", '-t', 'source-dev-fcc/fcc-quality:current', $RepoRoot)
+    $file = Join-Path $ReportDir ("quality-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Write-Step "Running checks (log: $file)"
+    $out = Invoke-Native docker @('run', '--rm', '--network', 'none', '-v', "${RepoRoot}:/repo:ro", '--entrypoint', 'sh',
+        'source-dev-fcc/fcc-quality:current', '/repo/deploy/docker/run-quality-checks.sh') -AllowFailure
+    $code = $LASTEXITCODE
+    Set-Content -Path $file -Value $out -Encoding UTF8
+    $out | Where-Object { $_ -match '^(Testing commit|-- |== overall)' -or $_ -match '\d+ passed' } | ForEach-Object { Write-Host $_ }
+    if ($code -ne 0) { throw "Quality checks failed (exit $code). See $file" }
+}
+
 switch ($Command) {
     'build'        { Invoke-Build }
     'up'           { Invoke-Up }
@@ -382,6 +418,7 @@ switch ($Command) {
     'restore-test' { Invoke-RestoreTest }
     'restore'      { Invoke-Restore }
     'rollback'     { Invoke-Rollback }
+    'quality'      { Invoke-Quality }
     'version'      { Set-ComposeEnvironment; Write-Host "Image version: $env:FCC_VERSION"; Write-Host "Source version: $(Get-SourceVersion)" }
     default        { Get-Help $PSCommandPath -Detailed }
 }

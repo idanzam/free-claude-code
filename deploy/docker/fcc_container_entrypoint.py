@@ -58,7 +58,7 @@ async def _handle(
             asyncio.open_connection(target_host, target_port),
             timeout=_CONNECT_TIMEOUT_SECONDS,
         )
-    except OSError, TimeoutError:
+    except OSError:  # includes TimeoutError
         client_writer.close()
         return
     try:
@@ -97,7 +97,7 @@ async def _serve_relay(
 def _run_relay(listen_port: int, target_port: int) -> None:
     try:
         asyncio.run(_serve_relay("0.0.0.0", listen_port, "127.0.0.1", target_port))
-    except BaseException as exc:  # noqa: BLE001 - any relay exit is fatal
+    except BaseException as exc:  # any relay exit is fatal
         print(f"fcc-relay: stopped unexpectedly: {exc!r}", file=sys.stderr, flush=True)
     finally:
         # Without the relay the published port is dead; let Docker restart us.
