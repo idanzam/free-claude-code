@@ -1,0 +1,74 @@
+# Free Claude Code - owner's local Docker deployment (Compose v2).
+# Operate it through deploy/windows/fcc.ps1; see docs/deployment/05-operations.md.
+name: source-dev-fcc
+
+services:
+  fcc:
+    image: ${FCC_IMAGE:-source-dev-fcc/fcc:current}
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      target: runtime
+      args:
+        FCC_VERSION: ${FCC_VERSION:?FCC_VERSION is required (use deploy/windows/fcc.ps1 build)}
+        FCC_GIT_SHA: ${FCC_GIT_SHA:-unknown}
+    container_name: source-dev-fcc-app
+    hostname: fcc
+    restart: unless-stopped
+    init: true
+    # Host exposure: loopback only. Container port 18082 is the loopback relay
+    # in front of FCC (which itself listens on 127.0.0.1:8082 in the container).
+    ports:
+      - "127.0.0.1:${FCC_HOST_PORT:-8082}:18082"
+    environment:
+      # Process environment wins over ~/.fcc/.env, so these cannot be changed
+      # from the Admin UI; they define the container contract.
+      HOST: "127.0.0.1"
+      PORT: "8082"
+      FCC_RELAY_PORT: "18082"
+      FCC_OPEN_BROWSER: "false"
+      TZ: ${FCC_TZ:-UTC}
+    volumes:
+      # FCC's real state directory (config/paths.py: Path.home() / ".fcc"):
+      # .env (settings + provider keys), auth/, fcc.db, logs/, agent_workspace/.
+      - type: volume
+        source: fcc-data
+        target: /home/fcc/.fcc
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=1700
+      - /home/fcc/.cache:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    pids_limit: 512
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2.0
+    stop_grace_period: 20s
+    networks:
+      - fcc-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+        tag: "source-dev-fcc/{{.Name}}"
+    labels:
+      dev.source.fcc.role: "app"
+      dev.source.fcc.managed-by: "deploy/windows/fcc.ps1"
+
+networks:
+  fcc-net:
+    name: source-dev-fcc-net
+    driver: bridge
+    labels:
+      dev.source.fcc.role: "network"
+
+volumes:
+  fcc-data:
+    name: source-dev-fcc-data
+    labels:
+      dev.source.fcc.role: "state"

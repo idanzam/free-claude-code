@@ -1,0 +1,17 @@
+# Build context is the repository root. Send only what the image needs.
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/**
+!scripts/**
+!tests/**
+!e2e/**
+!smoke/**
+!deploy/docker/fcc_container_entrypoint.py
+!deploy/docker/fcc_state_archive.py
+**/__pycache__
+**/*.pyc
+**/.env
+**/.env.*
